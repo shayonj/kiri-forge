@@ -15,10 +15,12 @@ name = "kfg"
 path = "src/bin/kfg.rs"
 # The same source as `kiri-forge`: its unit tests run once, under that target.
 test = false
+required-features = ["engine"]
 
 [[bin]]
 name = "kiri-forge"
 path = "src/bin/kiri-forge.rs"
+required-features = ["engine"]
 
 [dependencies]
 # sha256 for cache keys, layer digests and content hashes of context files;
@@ -43,15 +45,15 @@ libc = "0.2"
 # flate2 and ruzstd: ADD and registry pulls unpack gzip and zstd archives.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 ruzstd = "0.9"
-serde = { version = "1", features = ["derive"] }
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.8"
-rustls-pki-types = "1"
-webpki-root-certs = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+rustls-pki-types = { version = "1", optional = true }
+webpki-root-certs = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
+security-framework = { version = "3", optional = true }
 
 [dev-dependencies]
 # The golden vectors (builder test data, golden/) are JSON; only the tests read them.
@@ -65,6 +67,14 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 regex-lite = "0.1"
 
 [features]
+default = ["engine"]
+# The builder that runs on its own: the registry client, the RUN sandbox,
+# the standalone engine and its cache export and store collection, the
+# worker protocol, the updater, and the kfg and kiri-forge commands.
+# Without it the crate is the Dockerfile front end and the build driver
+# behind the plug-in points (src/ports), for an engine that brings its own
+# step runner, layer store and image source.
+engine = ["dep:serde", "dep:ureq", "dep:rustls", "dep:rustls-native-certs", "dep:rustls-pki-types", "dep:webpki-root-certs", "dep:security-framework"]
 # Named kill points on the step cache's commit path for the crash tests
 # (src/fault.rs); never on in a release build.
 fault-inject = []
@@ -82,6 +92,35 @@ all = { level = "warn", priority = -1 }
 [[test]]
 name = "isolated_planning"
 harness = false
+
+# The tests of the engine and its commands.
+[[test]]
+name = "cli_smoke"
+required-features = ["engine"]
+
+[[test]]
+name = "kfg_name"
+required-features = ["engine"]
+
+[[test]]
+name = "live_view"
+required-features = ["engine"]
+
+[[test]]
+name = "registry_standalone"
+required-features = ["engine"]
+
+[[test]]
+name = "standalone_cache_and_cli"
+required-features = ["engine"]
+
+[[test]]
+name = "standalone_cli"
+required-features = ["engine"]
+
+[[test]]
+name = "worker_rpc"
+required-features = ["engine"]
 
 # The profiles of the Kiri workspace, for builds and tests of this
 # repository on its own (a crate that depends on this one uses its own).

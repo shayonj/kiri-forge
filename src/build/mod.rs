@@ -14,10 +14,12 @@ mod check;
 mod files;
 pub use files::http_time;
 mod layer;
+#[cfg(feature = "engine")]
 mod ledger;
 mod progress;
 
 pub use check::check;
+#[cfg(feature = "engine")]
 pub use ledger::{Ledger, Live};
 pub use progress::{Event, Plain, source_snippet, warnings_summary};
 
@@ -283,7 +285,7 @@ pub struct Built {
     pub id: Digest,
     pub steps: Vec<StepReport>,
     /// Step cache entries touched or produced during this build.
-    pub cache_traces: Vec<crate::cache_export::ExportedTrace>,
+    pub cache_traces: Vec<crate::cache::ExportedTrace>,
     /// Uncompressed layer diff_ids of the exported image, bottom first.
     pub layer_diff_ids: Vec<Digest>,
     /// All unique layer diff_ids across every built stage.
@@ -775,7 +777,7 @@ struct Seed<'a> {
     announced: Arc<Mutex<HashMap<String, usize>>>,
     from_cached: Arc<Mutex<std::collections::HashSet<usize>>>,
     exported_stages: Arc<std::collections::HashSet<usize>>,
-    traces: Arc<Mutex<Vec<crate::cache_export::ExportedTrace>>>,
+    traces: Arc<Mutex<Vec<crate::cache::ExportedTrace>>>,
     cancel: ports::Cancel,
 }
 
@@ -852,7 +854,7 @@ struct Driver<'a, 'e> {
     /// Stages whose layers are part of `plan.target`'s exported layer chain.
     exported_stages: Arc<std::collections::HashSet<usize>>,
     /// Step cache records touched or created during this build.
-    traces: Arc<Mutex<Vec<crate::cache_export::ExportedTrace>>>,
+    traces: Arc<Mutex<Vec<crate::cache::ExportedTrace>>>,
     /// Index of the stage currently executing steps.
     current_stage: Option<usize>,
     /// The build's cancel, or that of the stages built beside this one.
@@ -1565,7 +1567,7 @@ impl<'a> Driver<'a, '_> {
         self.traces
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(crate::cache_export::ExportedTrace { key, entry, in_target_chain });
+            .push(crate::cache::ExportedTrace { key, entry, in_target_chain });
     }
 
     /// A step's result taken from the cache.

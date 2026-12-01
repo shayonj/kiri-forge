@@ -45,6 +45,7 @@ pub(crate) fn file(base: &Path, prefix: &str) -> io::Result<(Spool, fs::File)> {
 pub(crate) struct Spool(PathBuf);
 
 impl Spool {
+    #[cfg(any(feature = "engine", test))]
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }

@@ -9,6 +9,7 @@
 pub mod admit;
 pub mod build;
 pub mod cache;
+#[cfg(feature = "engine")]
 pub mod cache_export;
 pub mod context;
 // The code that reads what a client sends: no unwrap, expect or panic
@@ -33,13 +34,20 @@ pub mod isolate;
 pub mod layertar;
 pub mod ports;
 mod private;
+#[cfg(feature = "engine")]
 pub mod registry;
+#[cfg(feature = "engine")]
 pub mod rpc;
+#[cfg(feature = "engine")]
 pub mod sandbox;
 pub mod splice;
+#[cfg(feature = "engine")]
 pub mod standalone;
+#[cfg(feature = "engine")]
 pub mod store_gc;
 pub mod timing;
+#[cfg(feature = "engine")]
 pub mod update;
 pub mod walksum;
+#[cfg(feature = "engine")]
 pub mod worker;

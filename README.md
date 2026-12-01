@@ -691,6 +691,13 @@ traits in `ports` (`StepRunner`, `LayerStore`, `ImageSource`). Kiri implements
 them on its engine, and the crate ships its own: `LocalStore`,
 `RegistrySource` and the Linux sandbox. It builds on Linux and macOS.
 
+An engine that brings all three can leave Forge's own out, with the registry
+client, the commands and the updater:
+
+```toml
+kiri-forge = { git = "https://github.com/libracoder/kiri-forge", tag = "v0.1.3", default-features = false }
+```
+
 ## Tests
 
 ```sh
