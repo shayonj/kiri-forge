@@ -2879,3 +2879,44 @@ fn a_sandbox_hostname_change_reruns_the_run() {
     opts.build_args.insert("BUILDKIT_SANDBOX_HOSTNAME".into(), "other".into());
     assert_eq!(rebuilt(&b, df, &opts), ["[2/2] RUN echo host"]);
 }
+
+/// An image source whose layer fetches each wait, up to ten seconds, for
+/// two to be under way at once.
+struct Overlapping<'a> {
+    inner: &'a OciLayout,
+    /// Fetches under way, and the most there were at once.
+    at_once: std::sync::Mutex<(usize, usize)>,
+    changed: std::sync::Condvar,
+}
+
+impl kiri_forge::ports::ImageSource for Overlapping<'_> {
+    fn resolve(&self, reference: &str, platform: &Platform) -> Result<kiri_forge::ports::ResolvedImage, kiri_forge::ports::Error> {
+        self.inner.resolve(reference, platform)
+    }
+
+    fn fetch_config(&self, image: &kiri_forge::ports::ResolvedImage) -> Result<Vec<u8>, kiri_forge::ports::Error> {
+        self.inner.fetch_config(image)
+    }
+
+    fn fetch_layer(&self, image: &kiri_forge::ports::ResolvedImage, layer: &kiri_forge::ports::LayerBlob, out: &mut dyn std::io::Write) -> Result<(), kiri_forge::ports::Error> {
+        let mut n = self.at_once.lock().unwrap();
+        n.0 += 1;
+        n.1 = n.1.max(n.0);
+        self.changed.notify_all();
+        let (mut n, _) = self.changed.wait_timeout_while(n, std::time::Duration::from_secs(10), |n| n.1 < 2).unwrap();
+        n.0 -= 1;
+        drop(n);
+        self.inner.fetch_layer(image, layer, out)
+    }
+}
+
+#[test]
+fn a_base_images_missing_layers_are_fetched_at_once() {
+    let b = app_bench();
+    let images = Overlapping { inner: &b.source, at_once: std::sync::Mutex::new((0, 0)), changed: std::sync::Condvar::new() };
+    let cache = StepCache::open(&b.dir.path().join("steps")).unwrap();
+    let ports = Ports { runner: &b.runner, store: &b.store, images: &images, cache: &cache };
+    let r = build::build(b"FROM base:1\nCOPY a.txt /\n", &b.ctx(), &b.opts(), ports, &mut |_| {});
+    assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+    assert_eq!(images.at_once.lock().unwrap().1, 2);
+}

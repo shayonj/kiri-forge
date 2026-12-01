@@ -1182,37 +1182,25 @@ impl<'a> Driver<'a, '_> {
         let began = Instant::now();
         let v = self.start(&b.name);
         let mut image = self.find_resolved(&b.reference, platform)?;
-        let mut layers = Vec::with_capacity(image.layers.len());
-        let mut fetched = false;
         let mut again = true;
-        let mut i = 0;
-        while let Some(blob) = image.layers.get(i) {
-            let layer = match self.ports.store.find_layer(&blob.diff_id)? {
-                Some(id) => id,
-                None => {
-                    fetched = true;
-                    match self.import(&image, blob) {
-                        Ok(id) => id,
-                        // The source lost the layer since it resolved the
-                        // image (the store found it damaged and dropped
-                        // the image): resolved again, it is fetched anew.
-                        Err(Error::NotFound(m)) if again => {
-                            again = false;
-                            let text = format!("{m}: resolving {} again", b.reference);
-                            (self.on_event)(Event::Log { vertex: v, stream: Stream::Stderr, data: format!("{text}\n").as_bytes() });
-                            let p = ports::Platform { os: platform.os.clone(), architecture: platform.architecture.clone(), variant: platform.variant.clone() };
-                            image = self.ports.images.resolve(&b.reference, &p)?;
-                            layers.clear();
-                            i = 0;
-                            continue;
-                        }
-                        Err(e) => return Err(e.into()),
-                    }
+        let (layers, fetched) = loop {
+            let found = image.layers.iter().map(|blob| self.ports.store.find_layer(&blob.diff_id)).collect::<Result<Vec<_>, _>>()?;
+            let fetched = found.iter().any(Option::is_none);
+            match import_missing(self.ports, &image, found) {
+                Ok(layers) => break (layers, fetched),
+                // The source lost the layer since it resolved the image (the
+                // store found it damaged and dropped the image): resolved
+                // again, it is fetched anew.
+                Err(Error::NotFound(m)) if again => {
+                    again = false;
+                    let text = format!("{m}: resolving {} again", b.reference);
+                    (self.on_event)(Event::Log { vertex: v, stream: Stream::Stderr, data: format!("{text}\n").as_bytes() });
+                    let p = ports::Platform { os: platform.os.clone(), architecture: platform.architecture.clone(), variant: platform.variant.clone() };
+                    image = self.ports.images.resolve(&b.reference, &p)?;
                 }
-            };
-            layers.push(layer);
-            i += 1;
-        }
+                Err(e) => return Err(e.into()),
+            }
+        };
         // BuildKit resolves the reference whether or not it pulls, and
         // reports the vertex done; one found in the store turns cached
         // only when a step on it runs (`from_vertex`).
@@ -1299,11 +1287,6 @@ impl<'a> Driver<'a, '_> {
         };
         self.step(plan, &step, &mut st)?;
         Ok(st)
-    }
-
-    fn import(&self, image: &ResolvedImage, blob: &LayerBlob) -> Result<LayerId, Error> {
-        let images = self.ports.images;
-        self.ports.store.import_layer(&blob.diff_id, &mut |out| images.fetch_layer(image, blob, out))
     }
 
     /// The image the converter resolved for `reference` (`name@root digest`).
@@ -2408,6 +2391,39 @@ fn time_after(a: &str, b: &str) -> bool {
 
 /// A missing source of a copy from scratch: `lstat /x: no such file or
 /// directory`, as the file op reports it.
+/// A base image's layers, the store's lacking ones imported a few at once:
+/// each import's download, decompression and the store's own work run
+/// beside the others rather than after them.
+fn import_missing(ports: Ports<'_>, image: &ResolvedImage, mut layers: Vec<Option<LayerId>>) -> Result<Vec<LayerId>, Error> {
+    const AT_ONCE: usize = 4;
+    let mut missing: Vec<&LayerBlob> = Vec::new();
+    for (blob, layer) in image.layers.iter().zip(&layers) {
+        if layer.is_none() && !missing.iter().any(|m| m.diff_id == blob.diff_id) {
+            missing.push(blob);
+        }
+    }
+    let mut imported = HashMap::new();
+    for batch in missing.chunks(AT_ONCE) {
+        let results: Vec<Result<LayerId, Error>> = std::thread::scope(|scope| {
+            // Every import starts before the first is joined.
+            let imports: Vec<_> = batch
+                .iter()
+                .map(|blob| scope.spawn(move || ports.store.import_layer(&blob.diff_id, &mut |out| ports.images.fetch_layer(image, blob, out))))
+                .collect();
+            imports.into_iter().map(|import| import.join().unwrap_or_else(|_| Err(Error::Refused("a base layer import panicked".into())))).collect()
+        });
+        for (blob, result) in batch.iter().zip(results) {
+            imported.insert(&blob.diff_id, result?);
+        }
+    }
+    for (blob, layer) in image.layers.iter().zip(&mut layers) {
+        if layer.is_none() {
+            *layer = imported.get(&blob.diff_id).cloned();
+        }
+    }
+    layers.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Error::NotFound(format!("a layer of {}", image.reference)))
+}
+
 fn scratch_missing(e: Stop, src: &str) -> Stop {
     match e {
         Stop::Failed(BuildError(m, s)) if m.ends_with(": not found") => {
