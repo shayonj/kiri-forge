@@ -1331,16 +1331,16 @@ impl<'a> Driver<'a, '_> {
         let Some(op) = &step.op else {
             return Ok(());
         };
-        // A COPY's file op takes neither the environment, the user nor the
-        // shell (BuildKit v0.33.1 keeps it cached when only those change);
-        // its working folder it does take, even for an absolute destination.
+        // Neither a WORKDIR's folder nor a RUN's process depends on the
+        // config's environment or on the SHELL: a RUN's key holds its own
+        // environment and the final argv, which the SHELL already wrote. A
+        // COPY doesn't depend on the user either, but it takes its working
+        // folder, even for an absolute destination.
         let inputs = match op {
-            plan::Op::Copy(_) => {
-                let c = plan::CacheInputs { env: Default::default(), user: String::new(), shell: Vec::new(), ..step.cache.clone() };
-                ports::hex(&c.encode())
-            }
-            _ => ports::hex(&step.cache.encode()),
+            plan::Op::Copy(_) => plan::CacheInputs { env: Default::default(), user: String::new(), shell: Vec::new(), ..step.cache.clone() },
+            plan::Op::Mkdir(_) | plan::Op::Run(_) => plan::CacheInputs { env: Default::default(), shell: Vec::new(), ..step.cache.clone() },
         };
+        let inputs = ports::hex(&inputs.encode());
         let input = match op {
             plan::Op::Run(r) => StepInput::Run(RunStep {
                 mounts: match self.mount_keys(plan, r, &st.key) {
@@ -1362,7 +1362,7 @@ impl<'a> Driver<'a, '_> {
                 env: r.env.clone(),
                 user: r.user.clone(),
                 workdir: r.cwd.clone(),
-                shell: step.cache.shell.clone(),
+                hostname: self.hostname(),
                 network: match r.network {
                     plan::Network::None => "none",
                     plan::Network::Default => "default",
@@ -1939,14 +1939,15 @@ impl<'a> Driver<'a, '_> {
     }
 
     /// One line per mount for the RUN's key, as BuildKit keys a mount:
-    /// target, type, what is mounted (a stage by its last key, a context
-    /// path by its content), the path in it, id, sharing, owner and mode,
+    /// target, type, what is mounted (a stage by its last key, a read-only
+    /// one by the content it selects, a context path by its content), the
+    /// path in it, id, sharing, owner and mode,
     /// read-only. Never a secret's
     /// bytes, only its id.
     fn mount_keys(&mut self, plan: &plan::Plan, r: &plan::Run, key: &CacheKey) -> Result<Vec<String>, Stop> {
         let mut out = Vec::new();
         for m in &r.mounts {
-            let from = self.source_key(plan, &m.from, &m.selector).map_err(|e| match m.from {
+            let from = self.source_key(plan, &m.from, &m.selector, m.readonly).map_err(|e| match m.from {
                 plan::Source::Context => checksum_failed(e, key, &m.selector),
                 _ => e,
             })?;
@@ -1978,17 +1979,25 @@ impl<'a> Driver<'a, '_> {
     }
 
     /// What a mount's source is, for the key.
-    fn source_key(&mut self, plan: &plan::Plan, from: &plan::Source, selector: &str) -> Result<String, Stop> {
+    fn source_key(&mut self, plan: &plan::Plan, from: &plan::Source, selector: &str, readonly: bool) -> Result<String, Stop> {
+        let selected = copy::CopyAction { src: if selector.is_empty() { "/".into() } else { selector.to_owned() }, follow_symlink: true, ..copy::CopyAction::default() };
         Ok(match from {
+            // A read-only mount gives the step only the content it selects,
+            // so that is all the key needs, and a stage rebuilt with the same
+            // output keeps the step cached.
+            plan::Source::Stage(_) if readonly => format!("stage-content:{}", self.source_checksum(plan, from, &selected)?),
             plan::Source::Stage(i) => format!("stage:{}", self.stages.get(i).map(|s| s.key.to_string()).unwrap_or_default()),
             plan::Source::Scratch => "scratch".into(),
-            plan::Source::Context => {
-                let act = copy::CopyAction { src: if selector.is_empty() { "/".into() } else { selector.to_owned() }, follow_symlink: true, ..copy::CopyAction::default() };
-                format!("context:{}", self.with_source(plan, from, |src| files::checksum(src, &act, None))?)
-            }
-            plan::Source::Prepared { base, actions, .. } => format!("{}+{actions:?}", self.source_key(plan, base, "")?),
+            plan::Source::Context => format!("context:{}", self.with_source(plan, from, |src| files::checksum(src, &selected, None))?),
+            plan::Source::Prepared { base, actions, .. } => format!("{}+{actions:?}", self.source_key(plan, base, "", false)?),
             _ => return Err(Stop::Unsupported("RUN --mount from this source".into())),
         })
+    }
+
+    /// The sandbox's hostname (`BUILDKIT_SANDBOX_HOSTNAME`), empty for the
+    /// default. A step can read it, so it is in a RUN's key too.
+    fn hostname(&self) -> String {
+        self.opts.build_args.get("BUILDKIT_SANDBOX_HOSTNAME").cloned().unwrap_or_default()
     }
 
     /// A cache id with `BUILDKIT_CACHE_MOUNT_NS` in front, as BuildKit
@@ -2037,7 +2046,7 @@ impl<'a> Driver<'a, '_> {
                     // or from= it is another cache than the plain one.
                     let mut id = self.cache_id(id);
                     if perms.is_some() || seed.is_some() {
-                        id = format!("{id}:{}", self.source_key(plan, &m.from, &m.selector)?);
+                        id = format!("{id}:{}", self.source_key(plan, &m.from, &m.selector, false)?);
                     }
                     // --no-cache empties each cache once, before its first use.
                     let prune_first = self.opts.no_cache && self.pruned.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
@@ -2131,8 +2140,7 @@ impl<'a> Driver<'a, '_> {
                 plan::Network::Host => ports::Network::Host,
             },
             mounts,
-            // BuildKit's sandbox hostname build arg.
-            hostname: self.opts.build_args.get("BUILDKIT_SANDBOX_HOSTNAME").cloned().unwrap_or_default(),
+            hostname: self.hostname(),
             ulimits: r.ulimits.clone(),
             cancel: self.cancel.clone(),
             insecure: r.security == plan::Security::Insecure,

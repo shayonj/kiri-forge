@@ -24,7 +24,7 @@ fn run_step() -> RunStep {
         env: vec!["PATH=/usr/bin:/bin".into(), "V=1".into()],
         user: "app".into(),
         workdir: "/src".into(),
-        shell: vec!["/bin/sh".into(), "-c".into()],
+        hostname: String::new(),
         network: "default".into(),
         mounts: vec![],
     }
@@ -55,7 +55,7 @@ fn every_run_input_changes_the_key() {
         RunStep { env: vec!["V=1".into(), "PATH=/usr/bin:/bin".into()], ..run_step() },
         RunStep { user: "root".into(), ..run_step() },
         RunStep { workdir: "/".into(), ..run_step() },
-        RunStep { shell: vec!["/bin/bash".into(), "-c".into()], ..run_step() },
+        RunStep { hostname: "other".into(), ..run_step() },
         RunStep { network: "none".into(), ..run_step() },
         RunStep { mounts: vec!["type=cache,target=/root/.cache".into()], ..run_step() },
     ];

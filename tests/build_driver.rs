@@ -2812,3 +2812,54 @@ fn an_ssh_mounts_key_ignores_config_only_edits_and_follows_its_options() {
         assert!(run(&opts, "LABEL l=1\n", mount), "an ssh option is not in the key: {mount:?}");
     }
 }
+
+/// The steps a build ran rather than took from the cache.
+fn rebuilt(b: &Bench, dockerfile: &str, opts: &Options) -> Vec<String> {
+    match b.build_with(dockerfile, opts) {
+        (Ok(Outcome::Built(built)), _) => built.steps.iter().filter(|s| !s.cached && !s.name.contains("FROM")).map(|s| s.name.clone()).collect(),
+        (other, text) => panic!("{other:?}\n{text}"),
+    }
+}
+
+#[test]
+fn an_env_change_before_workdir_keeps_the_workdir_and_copy_cached() {
+    let b = app_bench();
+    b.script("echo env", &[]);
+    let df = |v: &str| format!("FROM base:1\nENV A={v}\nWORKDIR /w\nCOPY a.txt .\nRUN echo env\n");
+    rebuilt(&b, &df("1"), &b.opts());
+    assert_eq!(rebuilt(&b, &df("2"), &b.opts()), ["[4/4] RUN echo env"]);
+}
+
+#[test]
+fn a_shell_change_keeps_a_following_exec_form_run_cached() {
+    let b = app_bench();
+    b.runner.script(&["/bin/echo", "exec"], Script::default());
+    let df = |shell: &str| format!("FROM base:1\nSHELL [\"{shell}\", \"-c\"]\nRUN [\"/bin/echo\", \"exec\"]\nCOPY a.txt /a\n");
+    rebuilt(&b, &df("/bin/sh"), &b.opts());
+    assert!(rebuilt(&b, &df("/bin/bash"), &b.opts()).is_empty());
+}
+
+#[test]
+fn a_mount_from_a_stage_rebuilt_with_the_same_output_stays_cached() {
+    let b = app_bench();
+    b.script("echo make", &[("out/x", b"same")]);
+    b.script("echo use", &[]);
+    let df = "FROM base:1 AS a\nARG V\nRUN echo make\nFROM base:1\nRUN --mount=type=bind,from=a,source=/out,target=/in echo use\n";
+    let mut opts = b.opts();
+    opts.mount_kinds = ["bind"].map(String::from).into();
+    opts.build_args.insert("V".into(), "1".into());
+    rebuilt(&b, df, &opts);
+    opts.build_args.insert("V".into(), "2".into());
+    assert_eq!(rebuilt(&b, df, &opts), ["[a 2/2] RUN echo make"]);
+}
+
+#[test]
+fn a_sandbox_hostname_change_reruns_the_run() {
+    let b = app_bench();
+    b.script("echo host", &[]);
+    let df = "FROM base:1\nRUN echo host\n";
+    let mut opts = b.opts();
+    rebuilt(&b, df, &opts);
+    opts.build_args.insert("BUILDKIT_SANDBOX_HOSTNAME".into(), "other".into());
+    assert_eq!(rebuilt(&b, df, &opts), ["[2/2] RUN echo host"]);
+}
