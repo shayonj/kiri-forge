@@ -1011,6 +1011,22 @@ fn source_date_epoch_sets_every_new_time() {
     assert_eq!(layer_times(&b, &id, 2)[0], ("w/".to_string(), 1_000_000_000));
 }
 
+/// An image that is its base as it was keeps the base's times, and so its
+/// config, even with SOURCE_DATE_EPOCH. One instruction is enough to clamp
+/// them.
+#[test]
+fn source_date_epoch_leaves_an_unchanged_base_as_it_was() {
+    let b = app_bench();
+    let mut opts = b.opts();
+    opts.build_args.insert("SOURCE_DATE_EPOCH".into(), "1000000000".into());
+    let created = |df: &str| match b.build_with(df, &opts) {
+        (Ok(Outcome::Built(built)), _) => b.config(&built.id)["created"].clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(created("FROM base:1 AS a\nFROM a\n"), serde_json::Value::Null);
+    assert_eq!(created("FROM base:1\nLABEL l=1\n"), "2001-09-09T01:46:40Z");
+}
+
 #[test]
 fn run_failures_quote_the_command_and_proxies_and_network_none_reach_the_step() {
     let b = Bench::new(&[base("docker.io/library/base:1")]);

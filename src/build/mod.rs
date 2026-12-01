@@ -2266,8 +2266,10 @@ impl<'a> Driver<'a, '_> {
         fill_times(&mut image.history, &built.created);
         image.created = image.history.iter().rev().find_map(|h| h.created.clone());
         // With SOURCE_DATE_EPOCH no time is later than it (exporter
-        // `patchImageConfig`, `normalizeLayersAndHistory`).
-        if let Some(e) = self.epoch() {
+        // `patchImageConfig`, `normalizeLayersAndHistory`), except in an
+        // image that is its base as it was: the build made nothing to date,
+        // and the base's own times keep the base's config.
+        if let Some(e) = self.epoch().filter(|_| !unchanged_base(plan)) {
             let epoch = convert::rfc3339(e);
             for h in &mut image.history {
                 if h.created.as_ref().is_none_or(|c| time_after(c, &epoch)) {
@@ -2340,6 +2342,22 @@ impl StageSumsLock {
             }
         }
     }
+}
+
+/// The target stage and every stage it is based on run no instruction, so
+/// the image is a base image or scratch as it was.
+fn unchanged_base(plan: &plan::Plan) -> bool {
+    let mut stage = plan.target;
+    while let Some(s) = plan.stages.get(stage) {
+        if !s.steps.is_empty() {
+            return false;
+        }
+        match s.base {
+            plan::Base::Stage(base) => stage = base,
+            _ => return true,
+        }
+    }
+    false
 }
 
 fn fill_times(history: &mut [convert::image::History], layer_created: &[Option<String>]) {
