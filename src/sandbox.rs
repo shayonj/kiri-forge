@@ -1466,6 +1466,9 @@ mod linux {
                     seed: None,
                     prune_first: false,
                 }),
+                MountKind::CacheFolder { path, .. } if !path.is_empty() => {
+                    return Err(Error::Unsupported("RUN --mount=type=cache,source= in this sandbox".into()));
+                }
                 MountKind::CacheFolder {
                     id,
                     sharing,
@@ -1474,6 +1477,7 @@ mod linux {
                     mode,
                     seed,
                     prune_first,
+                    ..
                 } => {
                     let resolved_seed = match seed {
                         Some((ls, sel)) => Some((resolve_layers_in_store(store, ls)?, sel.clone())),

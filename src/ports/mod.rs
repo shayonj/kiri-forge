@@ -358,6 +358,9 @@ pub enum MountKind {
         /// `from=`: what a new cache folder starts with, a path in these
         /// layers; `None` for an empty one.
         seed: Option<(Vec<LayerId>, String)>,
+        /// `source=`: the folder of the cache the step sees, relative to the
+        /// cache's root; empty for all of it, as BuildKit's mount selector.
+        path: String,
         /// Empty the folder before this step (then seed it as if new):
         /// `--no-cache` empties the caches a build uses, as BuildKit's
         /// `PruneCacheMounts` does once before the build. The driver sets it

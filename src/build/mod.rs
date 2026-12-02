@@ -2040,7 +2040,11 @@ impl<'a> Driver<'a, '_> {
                         plan::Sharing::Private => ports::Sharing::Private,
                         plan::Sharing::Locked => ports::Sharing::Locked,
                     };
-                    ports::MountKind::CacheFolder { id, sharing, uid, gid, mode, seed, prune_first }
+                    // `source=` selects the folder of the cache the step sees. With
+                    // `uid=`, `gid=`, `mode=` the selector is the prepared folder's
+                    // own, and with `from=` it names the seed's folder.
+                    let path = if perms.is_none() && seed.is_none() { m.selector.trim_start_matches('/').to_owned() } else { String::new() };
+                    ports::MountKind::CacheFolder { id, sharing, uid, gid, mode, seed, path, prune_first }
                 }
                 plan::MountKind::Bind => match &m.from {
                     // A bind in place would show what .dockerignore hides:

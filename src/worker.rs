@@ -1560,10 +1560,12 @@ impl StepRunner for RpcPorts {
                     gid,
                     mode,
                     seed,
+                    path,
                     prune_first,
                 } => {
                     obj.insert("kind".into(), json!("cache_folder"));
                     obj.insert("id".into(), json!(id));
+                    obj.insert("path".into(), json!(path));
                     obj.insert(
                         "sharing".into(),
                         json!(match sharing {

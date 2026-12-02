@@ -3728,6 +3728,9 @@ impl UnixHttpClient {
                 MountKind::TmpfsSized { bytes } => {
                     tmpfs.insert(m.target.clone(), Value::String(format!("size={bytes}")));
                 }
+                MountKind::CacheFolder { path, .. } if !path.is_empty() => {
+                    return Err(Error::Unsupported("RUN --mount=type=cache,source= in this engine".into()));
+                }
                 MountKind::Cache { id } | MountKind::CacheFolder { id, .. } => {
                     let digest = Sha256::digest(id.as_bytes());
                     let key_hex: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
