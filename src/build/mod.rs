@@ -2270,18 +2270,21 @@ impl<'a> Driver<'a, '_> {
         }
         image.diff_ids = Some(diff_ids);
         fill_times(&mut image.history, &built.created);
-        image.created = image.history.iter().rev().find_map(|h| h.created.clone());
-        // With SOURCE_DATE_EPOCH no time is later than it (exporter
+        // With SOURCE_DATE_EPOCH no time is later than it, but the leading
+        // entries that are still the base image's keep theirs (exporter
         // `patchImageConfig`, `normalizeLayersAndHistory`).
         if let Some(e) = self.epoch() {
             let epoch = convert::rfc3339(e);
-            for h in &mut image.history {
+            let kept = image.history.iter().zip(&plan.image.history).take(plan.base_history).take_while(|(h, b)| h == b).count();
+            for h in image.history.iter_mut().skip(kept) {
                 if h.created.as_ref().is_none_or(|c| time_after(c, &epoch)) {
                     h.created = Some(epoch.clone());
                 }
             }
-            image.created = Some(epoch);
         }
+        // The last history time, as BuildKit fills it in for a frontend that
+        // leaves `created` out.
+        image.created = image.history.iter().rev().find_map(|h| h.created.clone());
         // The moby exporter's first line; the layers already are in the
         // store, so there is nothing more to it here.
         (self.on_event)(Event::Status { vertex: v, text: "exporting layers" });

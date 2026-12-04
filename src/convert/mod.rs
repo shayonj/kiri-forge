@@ -185,6 +185,9 @@ struct DState {
     /// The named context that replaces this whole stage (`FROM x AS name`
     /// with `--build-context name=...`), and its key with the platform.
     named: Option<(String, String)>,
+    /// How many of `image.history`'s first entries are the base image's
+    /// own (`dispatchState.baseImg`).
+    base_history: usize,
 }
 
 impl DState {
@@ -215,6 +218,7 @@ impl DState {
             root: Root::Unset,
             steps: Vec::new(),
             named: None,
+            base_history: 0,
         }
     }
 
@@ -1016,10 +1020,12 @@ impl<'a> Converter<'a> {
         let image = self.states[b].image.clone();
         let workdir_set = self.states[b].workdir_set;
         let build_args = self.states[b].build_args.clone();
+        let base_history = self.states[b].base_history;
         let ds = &mut self.states[d];
         ds.st = st;
         ds.platform = platform;
         ds.image = image;
+        ds.base_history = base_history;
         ds.image.config.on_build.clear();
         ds.workdir_set = workdir_set;
         ds.build_args.extend(build_args);
@@ -1181,6 +1187,7 @@ impl<'a> Converter<'a> {
             if img.diff_ids.as_ref().is_none_or(|v| v.is_empty()) {
                 is_scratch = !img.history.iter().any(|h| !h.empty_layer);
             }
+            self.states[d].base_history = img.history.len();
             self.states[d].image = img;
         }
         let ds = &mut self.states[d];
@@ -1267,6 +1274,8 @@ impl<'a> Converter<'a> {
         } else {
             ds.image = image.unwrap_or_else(|| Image::empty(platform));
             ds.platform = Some(platform.clone());
+            // A context a stage is built on is BuildKit's `baseImg`.
+            ds.base_history = ds.image.history.len();
         }
         Ok(())
     }
@@ -1391,6 +1400,7 @@ impl<'a> Converter<'a> {
             stages,
             target: pos(target),
             image: self.states[target].image.clone(),
+            base_history: self.states[target].base_history,
             context: plan::Context { follow_paths },
             resolved: self.resolved.clone(),
             context_lookups: self.context_lookups.clone(),

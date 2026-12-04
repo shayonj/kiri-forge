@@ -1011,6 +1011,82 @@ fn source_date_epoch_sets_every_new_time() {
     assert_eq!(layer_times(&b, &id, 2)[0], ("w/".to_string(), 1_000_000_000));
 }
 
+/// The test layout's images, with a history in their configs, as a
+/// registry's images have.
+struct WithHistory<'a> {
+    inner: &'a OciLayout,
+    history: serde_json::Value,
+}
+
+impl kiri_forge::ports::ImageSource for WithHistory<'_> {
+    fn resolve(&self, r: &str, p: &Platform) -> Result<kiri_forge::ports::ResolvedImage, kiri_forge::ports::Error> {
+        self.inner.resolve(r, p)
+    }
+    fn fetch_config(&self, i: &kiri_forge::ports::ResolvedImage) -> Result<Vec<u8>, kiri_forge::ports::Error> {
+        let mut config: serde_json::Value = serde_json::from_slice(&self.inner.fetch_config(i)?).unwrap();
+        config["history"] = self.history.clone();
+        Ok(serde_json::to_vec(&config).unwrap())
+    }
+    fn fetch_layer(&self, i: &kiri_forge::ports::ResolvedImage, l: &kiri_forge::ports::LayerBlob, out: &mut dyn std::io::Write) -> Result<(), kiri_forge::ports::Error> {
+        self.inner.fetch_layer(i, l, out)
+    }
+}
+
+/// SOURCE_DATE_EPOCH leaves the entries that are still the base image's as
+/// they were, as BuildKit's exporter does, and clamps the rest to the epoch.
+/// A `FROM` with nothing after it keeps the base's times.
+#[test]
+fn source_date_epoch_keeps_the_base_images_history_times() {
+    let b = app_bench();
+    let (t1, t2, epoch) = ("2024-05-01T00:00:00Z", "2024-05-02T00:00:00Z", "2001-09-09T01:46:40Z");
+    let times = |history: serde_json::Value, df: &str, named: Option<(&str, &str)>| {
+        let images = WithHistory { inner: &b.source, history };
+        let mut opts = b.opts();
+        opts.build_args.insert("SOURCE_DATE_EPOCH".into(), "1000000000".into());
+        if let Some((name, image)) = named {
+            opts.named_contexts.insert(name.into(), build::NamedContext::Image(image.into()));
+        }
+        let cache = StepCache::open(&b.dir.path().join("steps")).unwrap();
+        let ports = Ports { runner: &b.runner, store: &b.store, images: &images, cache: &cache };
+        let c = match build::build(df.as_bytes(), &b.ctx(), &opts, ports, &mut |_| {}) {
+            Ok(Outcome::Built(built)) => b.config(&built.id),
+            other => panic!("{df}: {other:?}"),
+        };
+        let mut t: Vec<String> = c["history"].as_array().unwrap().iter().map(|h| h["created"].as_str().unwrap().to_owned()).collect();
+        t.push(c["created"].as_str().unwrap().to_owned());
+        t
+    };
+    let history = serde_json::json!([{"created": t1, "created_by": "ADD etc /"}, {"created": t2, "created_by": "ADD bin /"}]);
+    assert_eq!(times(history.clone(), "FROM base:1 AS a\nFROM a\n", None), [t1, t2, t2]);
+    assert_eq!(times(history.clone(), "FROM base:1\nLABEL l=1\n", None), [t1, t2, epoch, epoch]);
+    assert_eq!(times(history.clone(), "FROM base:1\nCOPY a.txt /\n", None), [t1, t2, epoch, epoch]);
+    // A named context the stage is built on is a base image, and one that
+    // replaces the whole stage is not, as in BuildKit's `resolveBaseImage`.
+    assert_eq!(times(history.clone(), "FROM alias\nLABEL l=1\n", Some(("alias", "base:1"))), [t1, t2, epoch, epoch]);
+    assert_eq!(times(history.clone(), "FROM scratch AS a\nFROM a\nLABEL l=1\n", Some(("a", "base:1"))), [epoch, epoch, epoch, epoch]);
+    // An entry without a time is filled in, so it and every entry after it
+    // are the build's.
+    let gap = serde_json::json!([{"created": t1, "created_by": "ADD etc /"}, {"created_by": "ENV A=1", "empty_layer": true}, {"created": t2, "created_by": "ADD bin /"}]);
+    assert_eq!(times(gap, "FROM base:1\n", None), [t1, epoch, epoch, epoch]);
+    // `created` is the last entry's time, as BuildKit fills it in, also
+    // when that is before the epoch.
+    let old = serde_json::json!([{"created": "1999-01-01T00:00:00Z", "created_by": "ADD etc /"}, {"created": "1999-01-02T00:00:00Z", "created_by": "ADD bin /"}]);
+    assert_eq!(times(old, "FROM base:1\n", None), ["1999-01-01T00:00:00Z", "1999-01-02T00:00:00Z", "1999-01-02T00:00:00Z"]);
+}
+
+/// An image with no history has a null `created`, as BuildKit's exporter
+/// writes it for `FROM scratch` alone.
+#[test]
+fn source_date_epoch_leaves_scratch_alone_without_a_time() {
+    let b = app_bench();
+    let mut opts = b.opts();
+    opts.build_args.insert("SOURCE_DATE_EPOCH".into(), "1000000000".into());
+    match b.build_with("FROM scratch\n", &opts) {
+        (Ok(Outcome::Built(built)), _) => assert!(b.config(&built.id)["created"].is_null(), "{}", b.config(&built.id)),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn run_failures_quote_the_command_and_proxies_and_network_none_reach_the_step() {
     let b = Bench::new(&[base("docker.io/library/base:1")]);

@@ -21,6 +21,11 @@ pub struct Plan {
     pub target: usize,
     /// The result image config, history included.
     pub image: Image,
+    /// How many of `image.history`'s first entries are the base image's
+    /// own, through the stages the target is built on (BuildKit's
+    /// `containerimage.base.config`). Zero for scratch, a folder or URL
+    /// context, or a stage a named context replaces.
+    pub base_history: usize,
     /// The build context as the steps read it.
     pub context: Context,
     /// Base image references looked up, as normalised names.
