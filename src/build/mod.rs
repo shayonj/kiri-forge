@@ -1347,9 +1347,9 @@ impl<'a> Driver<'a, '_> {
                     Ok(m) => m,
                     Err(e) => {
                         // On the RUN's vertex, started, as BuildKit reports
-                        // a bind source it cannot checksum.
+                        // a mount source it cannot checksum.
                         if let Stop::Failed(be) = &e
-                            && self.context_view.is_some()
+                            && (self.context_view.is_some() || be.0.starts_with("failed to compute cache key"))
                         {
                             let v = self.start(&step.name);
                             (self.on_event)(Event::Error { vertex: v, message: &be.0 });
@@ -1938,17 +1938,29 @@ impl<'a> Driver<'a, '_> {
     }
 
     /// One line per mount for the RUN's key, as BuildKit keys a mount:
-    /// target, type, what is mounted (a stage by its last key, a context
-    /// path by its content), the path in it, id, sharing, owner and mode,
-    /// read-only. Never a secret's
-    /// bytes, only its id.
+    /// target, type, what is mounted (a context path or a stage that made
+    /// layers by the content it selects, any other stage by its last key),
+    /// the path in it, id, sharing, owner and mode, read-only. Never a
+    /// secret's bytes, only its id.
     fn mount_keys(&mut self, plan: &plan::Plan, r: &plan::Run, key: &CacheKey) -> Result<Vec<String>, Stop> {
         let mut out = Vec::new();
         for m in &r.mounts {
-            let from = self.source_key(plan, &m.from, &m.selector).map_err(|e| match m.from {
-                plan::Source::Context => checksum_failed(e, key, &m.selector),
-                _ => e,
-            })?;
+            let from = match m.from {
+                // A RUN mount is read-only or keeps no output, which is when
+                // BuildKit also keys a mount by the content it selects
+                // (`getMountDeps`), so a stage built again with the same
+                // output keeps the step cached. A stage that made no layers
+                // stays keyed by its last key, as BuildKit has no input to
+                // hash there.
+                plan::Source::Stage(i) if self.stages.get(&i).is_some_and(|s| !s.layers.is_empty()) => {
+                    let act = copy::CopyAction { src: if m.selector.is_empty() { "/".into() } else { m.selector.clone() }, follow_symlink: true, ..copy::CopyAction::default() };
+                    format!("stage-content:{}", self.source_checksum(plan, &m.from, &act).map_err(|e| checksum_failed(e, key, &m.selector))?)
+                }
+                _ => self.source_key(plan, &m.from, &m.selector).map_err(|e| match m.from {
+                    plan::Source::Context => checksum_failed(e, key, &m.selector),
+                    _ => e,
+                })?,
+            };
             let kind = match &m.kind {
                 plan::MountKind::Cache { id, sharing } => format!("cache;id={};sharing={sharing:?}", self.cache_id(id)),
                 plan::MountKind::Tmpfs { size } => format!("tmpfs;size={size}"),

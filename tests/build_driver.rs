@@ -1131,6 +1131,119 @@ fn run_mounts_reach_the_runner_when_it_takes_them_and_are_in_the_key() {
     assert_eq!(b.runner.calls(), n + 1);
 }
 
+/// A RUN mount from a stage is keyed by the content it selects, as BuildKit
+/// also keys a mount that is read-only or keeps no output. The stage built
+/// again with the same files there keeps the step cached, and other files
+/// there run it again.
+#[test]
+fn a_mount_from_a_stage_is_keyed_by_the_content_it_selects() {
+    for mount in ["type=bind", "type=bind,rw", "type=cache"] {
+        let b = Bench::new(&[base("docker.io/library/base:1")]);
+        b.script("make 1", &[("out/x", b"x"), ("other", b"1")]);
+        b.script("make 2", &[("out/x", b"x"), ("other", b"2")]);
+        b.script("make 3", &[("out/x", b"y"), ("other", b"2")]);
+        b.script("use", &[]);
+        let opts = Options { mount_kinds: ["bind", "cache"].map(String::from).into(), ..b.opts() };
+        let calls = |v: u32| {
+            let df = format!("FROM base:1 AS a\nRUN make {v}\nFROM base:1\nRUN --mount={mount},from=a,source=/out,target=/in use\n");
+            let r = b.build_with(&df, &opts).0;
+            assert!(matches!(r, Ok(Outcome::Built(_))), "{mount}: {r:?}");
+            b.runner.calls()
+        };
+        assert_eq!(calls(1), 2, "{mount}");
+        assert_eq!(calls(2), 3, "{mount}: only the stage runs again");
+        assert_eq!(calls(3), 5, "{mount}: new content under source= runs the step");
+    }
+}
+
+/// A mount's `source=` missing from a stage fails as BuildKit fails to
+/// compute the step's key.
+#[test]
+fn a_mount_source_missing_from_a_stage_fails_under_buildkits_checksum_words() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.script("make", &[("out/x", b"x")]);
+    let opts = Options { mount_kinds: ["bind"].map(String::from).into(), ..b.opts() };
+    let (r, text) = b.build_with("FROM base:1 AS a\nRUN make\nFROM base:1\nRUN --mount=type=bind,from=a,source=/missing,target=/in use\n", &opts);
+    let m = r.unwrap_err().0;
+    assert!(m.starts_with("failed to compute cache key: failed to calculate checksum of ref "), "{m}");
+    assert!(m.ends_with(": \"/missing\": not found"), "{m}");
+    assert!(text.contains("ERROR: failed to compute cache key"), "said on the RUN's vertex: {text}");
+}
+
+/// Through a context read as a tree, as `kiri-forge worker` reads it, a
+/// missing `source=` is said on the RUN's vertex too.
+#[test]
+fn a_mount_source_missing_from_a_context_tree_is_said_on_the_runs_vertex() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    let mut t = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_ustar();
+    h.set_size(1);
+    h.set_mode(0o644);
+    t.append_data(&mut h, "a", &b"a"[..]).unwrap();
+    let archive = b.dir.path().join("context");
+    fs::write(&archive, t.into_inner().unwrap()).unwrap();
+    let tree = kiri_forge::copy::Tree::new(&b.dir.path().join("copies"));
+    kiri_forge::copy::unpack_context(&archive, &tree, &kiri_forge::copy::ContextLimits { bytes: 1 << 20, entries: 100, time: std::time::Duration::from_secs(600), cancel: Default::default() }).unwrap();
+    let opts = Options { context_tree: Some(tree.clone()), context_is_engines: true, mount_kinds: ["bind-context"].map(String::from).into(), ..b.opts() };
+    let (r, text) = b.build_with_in("FROM base:1\nRUN --mount=type=bind,source=missing,target=/in use\n", tree.path(), &opts);
+    assert!(r.unwrap_err().0.starts_with("failed to compute cache key: "), "{text}");
+    assert!(text.contains("ERROR: failed to compute cache key"), "said on the RUN's vertex: {text}");
+}
+
+/// A cache mount without `from=` starts from nothing BuildKit could hash,
+/// so its `source=` is never looked up in a stage for the key.
+#[test]
+fn a_cache_mount_without_from_is_keyed_without_its_source_in_a_stage() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.script("use", &[]);
+    let opts = Options { mount_kinds: ["cache"].map(String::from).into(), ..b.opts() };
+    let r = b.build_with("FROM base:1\nRUN --mount=type=cache,source=/x,target=/c use\n", &opts).0;
+    assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+    assert_eq!(b.runner.calls(), 1);
+}
+
+/// A mount of a whole stage is keyed by all of it.
+#[test]
+fn a_mount_of_a_whole_stage_is_keyed_by_all_of_it() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.script("make a", &[("out/x", b"x")]);
+    b.script("make b", &[("out/x", b"x")]);
+    b.script("make c", &[("out/x", b"y")]);
+    b.script("use", &[]);
+    let opts = Options { mount_kinds: ["bind"].map(String::from).into(), ..b.opts() };
+    let calls = |v: &str| {
+        let df = format!("FROM base:1 AS a\nRUN make {v}\nFROM base:1\nRUN --mount=type=bind,from=a,target=/in use\n");
+        let r = b.build_with(&df, &opts).0;
+        assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+        b.runner.calls()
+    };
+    assert_eq!(calls("a"), 2);
+    assert_eq!(calls("b"), 3, "only the stage runs again");
+    assert_eq!(calls("c"), 5);
+}
+
+/// A mode changed under the selection, or the one file a mount selects,
+/// runs the step again too.
+#[test]
+fn a_mount_from_a_stage_follows_modes_and_single_files() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.file("x", b"x");
+    b.file("y", b"y");
+    b.script("use", &[]);
+    let opts = Options { mount_kinds: ["bind"].map(String::from).into(), ..b.opts() };
+    let calls = |copies: &str, source: &str| {
+        let df = format!("FROM scratch AS a\n{copies}FROM base:1\nRUN --mount=type=bind,from=a,source={source},target=/in use\n");
+        let r = b.build_with(&df, &opts).0;
+        assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+        b.runner.calls()
+    };
+    assert_eq!(calls("COPY --chmod=644 x /out/x\n", "/out"), 1);
+    assert_eq!(calls("COPY --chmod=755 x /out/x\n", "/out"), 2, "a new mode runs the step");
+    let one = "COPY --chmod=755 x /out/x\nCOPY y /out/y\n";
+    assert_eq!(calls(one, "/out/x"), 3);
+    assert_eq!(calls(&one.replace("COPY y", "COPY x"), "/out/x"), 3, "a change beside the one file keeps it cached");
+}
+
 #[test]
 fn a_dockerignore_over_16_mib_fails_the_build() {
     let b = app_bench();
