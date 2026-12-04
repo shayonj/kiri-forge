@@ -1974,6 +1974,9 @@ impl<'a> Driver<'a, '_> {
         for u in &r.ulimits {
             out.push(format!("ulimit={};soft={};hard={}", u.name, u.soft, u.hard));
         }
+        if let Some(h) = self.opts.build_args.get("BUILDKIT_SANDBOX_HOSTNAME").filter(|h| !h.is_empty()) {
+            out.push(format!("hostname={h}"));
+        }
         Ok(out)
     }
 

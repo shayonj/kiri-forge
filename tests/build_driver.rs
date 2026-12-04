@@ -2128,6 +2128,9 @@ fn global_network_shm_size_and_ulimits_reach_every_run() {
     assert!(matches!(b.build_with("FROM base:1\nRUN one\nRUN --network=none two\n", &opts).0, Ok(Outcome::Built(_))));
     assert_eq!(b.runner.calls(), calls + 4, "so does a new shm size");
     assert!(b.runner.requests().last().unwrap().mounts.is_empty());
+    opts.build_args.insert("BUILDKIT_SANDBOX_HOSTNAME".into(), "one".into());
+    assert!(matches!(b.build_with("FROM base:1\nRUN one\nRUN --network=none two\n", &opts).0, Ok(Outcome::Built(_))));
+    assert_eq!(b.runner.calls(), calls + 6, "and a new sandbox hostname");
 }
 
 #[test]
