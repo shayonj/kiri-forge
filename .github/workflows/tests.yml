@@ -1,9 +1,10 @@
 # Kiri Forge's CI on pull requests and pushes to main.
 #
-# - linux: clippy (default and fault-inject), unit and integration tests,
-#   step-cache kill-point tests, and a standalone Linux sandbox RUN + COPY
-#   smoke build against mirror.gcr.io/library/alpine:3.21.
-# - mac: clippy and unit/integration tests on Apple silicon.
+# - linux: clippy (default, fault-inject and without default features), unit
+#   and integration tests, step-cache kill-point tests, and a standalone Linux
+#   sandbox RUN + COPY smoke build against mirror.gcr.io/library/alpine:3.21.
+# - mac: clippy (default and without default features) and unit/integration
+#   tests on Apple silicon.
 # - checks: shell scripts (sh -n, shellcheck) and dependency licences against
 #   deny.toml.
 #
@@ -89,6 +90,7 @@ jobs:
         run: |
           cargo clippy --all-targets --locked -- -D warnings
           cargo clippy --all-targets --features fault-inject --locked -- -D warnings
+          cargo clippy --all-targets --no-default-features --locked -- -D warnings
       - name: Unit and integration tests
         run: |
           umask 022
@@ -138,7 +140,9 @@ jobs:
           key: mac-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: mac-${{ runner.os }}-
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --all-targets --no-default-features --locked -- -D warnings
       - name: Unit and integration tests
         run: |
           umask 022

@@ -691,6 +691,12 @@ traits in `ports` (`StepRunner`, `LayerStore`, `ImageSource`). Kiri implements
 them on its engine, and the crate ships its own: `LocalStore`,
 `RegistrySource` and the Linux sandbox. It builds on Linux and macOS.
 
+An engine that brings all three can turn off the default `bundled` feature
+with `default-features = false`. That leaves out `LocalStore`,
+`RegistrySource`, the sandbox, cache export, store cleanup, the worker
+protocol, the live progress view, the commands and the updater, and with them
+the TLS stack.
+
 ## Tests
 
 ```sh

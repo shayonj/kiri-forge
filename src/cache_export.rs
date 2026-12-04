@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::cache::{CacheEntry, CacheKey, StepCache};
+pub use crate::cache::ExportedTrace;
 use crate::ports::{
     CopyLayer, Digest, Error, FolderTime, ImageRecord, LayerBlob, LayerId, LayerStore, NewLayer,
     Platform, PreviousLayer, RootView, StepLayerMode, WritableFolder,
@@ -226,14 +227,6 @@ fn parse_bool_opt(val: Option<&str>, key: &str) -> Result<bool, String> {
         Some("false" | "0") => Ok(false),
         Some(other) => Err(format!("invalid boolean {other:?} for {key}")),
     }
-}
-
-/// One step cache record produced or reused during a build, ready for export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportedTrace {
-    pub key: CacheKey,
-    pub entry: CacheEntry,
-    pub in_target_chain: bool,
 }
 
 /// Collected build cache outputs passed to `--cache-to` exporters.

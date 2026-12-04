@@ -14,6 +14,7 @@ time.
 cargo test                                         # unit and integration tests
 cargo test --test step_cache --features fault-inject
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
 ```
 
 - **Do not run `cargo fmt`.** Match the formatting of the lines around your

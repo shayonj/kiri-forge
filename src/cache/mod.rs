@@ -262,6 +262,14 @@ pub struct CacheRecord {
     pub last_used: Option<u64>,
 }
 
+/// One step cache record produced or reused during a build, ready for export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedTrace {
+    pub key: CacheKey,
+    pub entry: CacheEntry,
+    pub in_target_chain: bool,
+}
+
 /// What the file holds.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Book {
