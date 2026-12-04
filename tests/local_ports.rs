@@ -437,7 +437,6 @@ fn a_rebuild_with_nothing_changed_runs_nothing() {
             env: vec!["PATH=/usr/bin:/bin".into()],
             user: String::new(),
             workdir: "/".into(),
-            shell: vec!["/bin/sh".into(), "-c".into()],
             network: "default".into(),
             mounts: vec![],
         }),

@@ -100,21 +100,17 @@ pub struct Step {
 }
 
 /// The inputs of a step's cache key besides the parent key: the step's
-/// kind and fully expanded arguments, and the state it runs in. Config-only
-/// steps are not in the chain; their effect on a later step is here, so
-/// `ENV X=1` then `RUN` and `ENV X=2` then `RUN` never share a key, while a
-/// LABEL edit before the RUN keeps it.
+/// kind and fully expanded arguments, its user and its working folder.
+/// Config-only steps are not in the chain; their effect on a later step is
+/// here or in its op, so `ENV X=1` then `RUN` and `ENV X=2` then `RUN`
+/// never share a key, while a LABEL edit before the RUN keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CacheInputs {
     pub kind: String,
     /// The expanded arguments, one entry per meaningful value.
     pub args: Vec<String>,
-    /// Environment the step sees (ENV, ARG values, inherited), in order:
-    /// a point in its stage's history, not a copy (`EnvSnap::to_vec`).
-    pub env: super::envlist::EnvSnap,
     pub user: String,
     pub workdir: String,
-    pub shell: Vec<String>,
 }
 
 impl CacheInputs {
@@ -131,15 +127,6 @@ impl CacheInputs {
         put(&mut out, &[self.kind.as_bytes()]);
         put(&mut out, &[self.args.len().to_string().as_bytes()]);
         for v in &self.args {
-            put(&mut out, &[v.as_bytes()]);
-        }
-        // the environment's `KEY=value` entries, written in place
-        let mut n = 0;
-        self.env.each(|_, _| n += 1);
-        put(&mut out, &[n.to_string().as_bytes()]);
-        self.env.each(|k, v| put(&mut out, &[k.as_bytes(), b"=", v.as_bytes()]));
-        put(&mut out, &[self.shell.len().to_string().as_bytes()]);
-        for v in &self.shell {
             put(&mut out, &[v.as_bytes()]);
         }
         put(&mut out, &[self.user.as_bytes()]);

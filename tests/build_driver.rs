@@ -2307,9 +2307,51 @@ fn config_only_edits_before_a_run_keep_it_cached() {
     assert!(c["config"]["ExposedPorts"].get("81/tcp").is_some(), "{c}");
 }
 
+/// An ENV or SHELL change keeps the steps that don't read it cached, as in
+/// BuildKit. A WORKDIR's mkdir and a COPY take no environment, and an
+/// exec-form RUN doesn't use the shell. A shell-form RUN still runs again.
+#[test]
+fn env_and_shell_edits_keep_the_steps_that_dont_read_them_cached() {
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.file("a", b"a\n");
+    b.script("make", &[("out", b"x")]);
+    b.runner.script(&["/bin/bash", "-c", "make"], Script { files: vec![("out".into(), b"x".to_vec())], ..Script::default() });
+    b.runner.script(&["/bin/make", "all"], Script::default());
+    let df = |env: &str, shell: &str| format!("FROM base:1\nENV E={env}\nSHELL [\"{shell}\", \"-c\"]\nWORKDIR /w\nCOPY a .\nRUN [\"/bin/make\", \"all\"]\nRUN make\n");
+    b.build(&df("1", "/bin/sh"));
+    // Both RUNs read the environment.
+    let (built, text) = b.build(&df("2", "/bin/sh"));
+    assert_eq!(ran(&built).len(), 2, "{text}");
+    assert!(ran(&built).iter().all(|s| s.contains("] RUN ")), "{text}");
+    let (built, text) = b.build(&df("2", "/bin/bash"));
+    assert_eq!(ran(&built), ["[5/5] RUN make"], "{text}");
+}
+
+/// SOURCE_DATE_EPOCH dates the folder a WORKDIR makes, so a new one makes
+/// it again, whether or not the stage declares the ARG.
+#[test]
+fn a_new_source_date_epoch_makes_the_workdir_again() {
+    for df in ["FROM base:1\nWORKDIR /w\n", "FROM base:1\nARG SOURCE_DATE_EPOCH\nWORKDIR /w\n"] {
+        let b = Bench::new(&[base("docker.io/library/base:1")]);
+        let mut opts = b.opts();
+        let mut built = |epoch: &str| {
+            opts.build_args.insert("SOURCE_DATE_EPOCH".into(), epoch.into());
+            match b.build_with(df, &opts) {
+                (Ok(Outcome::Built(built)), _) => built,
+                other => panic!("{other:?}"),
+            }
+        };
+        built("1000000000");
+        let second = built("1000000001");
+        assert_eq!(ran(&second).len(), 1, "{df}");
+        assert_eq!(layer_times(&b, &second.id, 2)[0], ("w/".to_string(), 1_000_000_001), "{df}");
+    }
+}
+
 /// What a config-only instruction changes that a later step does see still
 /// misses it: an ENV the RUN reads, a USER, a SHELL, an ARG with no ENV over
-/// it, a WORKDIR; and an ENV a COPY's arguments expand.
+/// it, a WORKDIR; and an ENV a COPY's arguments expand. So do the USER that
+/// owns the folder a WORKDIR makes and an ENV its path expands.
 #[test]
 fn state_a_later_step_sees_still_misses_it() {
     let bench = || {
@@ -2327,6 +2369,8 @@ fn state_a_later_step_sees_still_misses_it() {
         ("ARG", "FROM base:1\nARG X=1\nRUN make\n", "FROM base:1\nARG X=2\nRUN make\n"),
         ("WORKDIR", "FROM base:1\nWORKDIR /x\nRUN make\n", "FROM base:1\nWORKDIR /y\nRUN make\n"),
         ("COPY", "FROM base:1\nENV F=a\nCOPY $F /f\n", "FROM base:1\nENV F=b\nCOPY $F /f\n"),
+        ("USER before WORKDIR", "FROM base:1\nUSER root\nWORKDIR /w\n", "FROM base:1\nUSER app\nWORKDIR /w\n"),
+        ("ENV in WORKDIR", "FROM base:1\nENV D=/x\nWORKDIR $D\n", "FROM base:1\nENV D=/y\nWORKDIR $D\n"),
     ];
     // A fresh engine each: `ARG X=2` and `ENV X=2` give a RUN the same
     // environment, so BuildKit (and this) answer one from the other.

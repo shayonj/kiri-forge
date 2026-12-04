@@ -785,11 +785,12 @@ fn plan_of(dockerfile: &str, build_args: &[(&str, &str)]) -> plan::Plan {
     convert::convert(dockerfile.as_bytes(), &opts, &Images { images: Vec::new() }).result.expect("converts")
 }
 
-/// The cache inputs of the last RUN of the target stage.
-fn last_run_key(p: &plan::Plan) -> Vec<u8> {
+/// The cache inputs and environment of the last RUN of the target stage.
+fn last_run_key(p: &plan::Plan) -> (Vec<u8>, Vec<String>) {
     let st = &p.stages[p.target];
     let s = st.steps.iter().rev().find(|s| matches!(s.op, Some(plan::Op::Run(_)))).expect("a RUN");
-    s.cache.encode()
+    let Some(plan::Op::Run(r)) = &s.op else { unreachable!() };
+    (s.cache.encode(), r.env.clone())
 }
 
 #[test]
@@ -811,23 +812,6 @@ fn run_cache_key_takes_the_resolved_state() {
     // an undeclared build arg changes nothing
     let u = last_run_key(&plan_of("FROM alpine\nENV X=1\nRUN echo\n", &[("NOPE", "1")]));
     assert_eq!(u, base);
-}
-
-/// Each step's environment is a point in its stage's history of changes,
-/// not a copy of it: a stage of n ARG lines kept n copies of an
-/// environment up to n long (100,000 ARGs took an engine past 15 GB). What
-/// each step's key is made of stays the same.
-#[test]
-fn step_environments_share_one_history() {
-    let p = plan_of("FROM alpine\nENV A=1 B=2\nARG A=3\nENV C=4\nARG B\nRUN echo\n", &[("B", "9")]);
-    let steps = &p.stages[p.target].steps;
-    let envs: Vec<Vec<String>> = steps.iter().map(|s| s.cache.env.to_vec()).collect();
-    let tail = |e: &Vec<String>, n: usize| e[e.len() - n..].to_vec();
-    assert_eq!(tail(&envs[0], 2), ["A=1", "B=2"]);
-    assert_eq!(tail(&envs[1], 2), ["B=2", "A=3"], "set again: moved to the end");
-    assert_eq!(tail(&envs[2], 3), ["B=2", "A=3", "C=4"]);
-    assert_eq!(tail(&envs[4], 3), ["A=3", "C=4", "B=9"]);
-    assert!(steps.windows(2).all(|w| w[0].cache.env.shares_history(&w[1].cache.env)), "one history for the stage");
 }
 
 /// A FROM pinned by digest is shown as written (BuildKit's resolver

@@ -230,10 +230,8 @@ impl Converter<'_> {
         let cache = CacheInputs {
             kind: parts.kind.to_string(),
             args: parts.args,
-            env: ds.st.env.snapshot(),
             user: ds.st.user.clone(),
             workdir: ds.st.dir.clone(),
-            shell: ds.image.config.shell.clone(),
         };
         if let Some(h) = &parts.history {
             ds.image.history.push(h.clone());
@@ -614,7 +612,9 @@ impl Converter<'_> {
         }
         let layer = op.is_some();
         let h = self.history(d, format!("WORKDIR {wd}"), layer);
-        self.push_step(d, cmd, StepParts { op, name, history: Some(h), kind: "workdir", args: vec![wd] })?;
+        // Its mkdir takes SOURCE_DATE_EPOCH, the time it gives the folder.
+        let args = std::iter::once(wd).chain(self.epoch.clone()).collect();
+        self.push_step(d, cmd, StepParts { op, name, history: Some(h), kind: "workdir", args })?;
         Ok(())
     }
 

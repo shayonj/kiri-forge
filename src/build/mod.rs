@@ -1331,12 +1331,12 @@ impl<'a> Driver<'a, '_> {
         let Some(op) = &step.op else {
             return Ok(());
         };
-        // A COPY's file op takes neither the environment, the user nor the
-        // shell (BuildKit v0.33.1 keeps it cached when only those change);
-        // its working folder it does take, even for an absolute destination.
+        // A COPY's file op takes no user (BuildKit v0.33.1 keeps it cached
+        // when only that changes); its working folder it does take, even for
+        // an absolute destination.
         let inputs = match op {
             plan::Op::Copy(_) => {
-                let c = plan::CacheInputs { env: Default::default(), user: String::new(), shell: Vec::new(), ..step.cache.clone() };
+                let c = plan::CacheInputs { user: String::new(), ..step.cache.clone() };
                 ports::hex(&c.encode())
             }
             _ => ports::hex(&step.cache.encode()),
@@ -1362,7 +1362,6 @@ impl<'a> Driver<'a, '_> {
                 env: r.env.clone(),
                 user: r.user.clone(),
                 workdir: r.cwd.clone(),
-                shell: step.cache.shell.clone(),
                 network: match r.network {
                     plan::Network::None => "none",
                     plan::Network::Default => "default",

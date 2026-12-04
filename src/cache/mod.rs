@@ -133,7 +133,6 @@ pub struct RunStep {
     pub env: Vec<String>,
     pub user: String,
     pub workdir: String,
-    pub shell: Vec<String>,
     /// `default`, `none` or `host`.
     pub network: String,
     /// One line per mount, with every option and the digest of its source.
@@ -172,7 +171,6 @@ pub fn step_key(parent: &CacheKey, step: &StepInput) -> CacheKey {
             h.list(&r.env);
             h.field(r.user.as_bytes());
             h.field(r.workdir.as_bytes());
-            h.list(&r.shell);
             h.field(r.network.as_bytes());
             h.list(&r.mounts);
         }
