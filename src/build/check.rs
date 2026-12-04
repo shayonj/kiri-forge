@@ -133,6 +133,14 @@ pub(super) fn mount_kind(m: &plan::Mount) -> &'static str {
     }
 }
 
+/// A cache mount's `source=`, the folder of the cache BuildKit mounts, as
+/// the mount's selector (`dispatchRunMounts`). With `uid=`, `gid=` or
+/// `mode=` and no `source=`, the selector is instead the prepared folder.
+pub(super) fn cache_source(m: &plan::Mount) -> Option<&str> {
+    let folder = matches!(m.kind, plan::MountKind::Cache { .. }) && !matches!(m.from, Source::Prepared { .. }) && !m.selector.is_empty();
+    folder.then_some(m.selector.as_str())
+}
+
 fn op_reason(op: &Op, opts: &Options) -> Option<String> {
     match op {
         Op::Run(r) => {
@@ -147,6 +155,10 @@ fn op_reason(op: &Op, opts: &Options) -> Option<String> {
                 if !opts.mount_kinds.contains(kind) || !source_ok {
                     let t = kind.strip_suffix("-context").unwrap_or(kind);
                     return Some(format!("RUN --mount=type={t}"));
+                }
+                // The whole cache in place of its folder is the wrong tree.
+                if cache_source(m).is_some() && !opts.mount_kinds.contains("cache-source") {
+                    return Some("RUN --mount=type=cache,source=".into());
                 }
             }
             if !r.secret_env.is_empty() && !opts.mount_kinds.contains("secret") {

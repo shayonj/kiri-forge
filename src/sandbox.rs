@@ -1473,6 +1473,7 @@ mod linux {
                     gid,
                     mode,
                     seed,
+                    path: _,
                     prune_first,
                 } => {
                     let resolved_seed = match seed {

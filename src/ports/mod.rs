@@ -358,6 +358,10 @@ pub enum MountKind {
         /// `from=`: what a new cache folder starts with, a path in these
         /// layers; `None` for an empty one.
         seed: Option<(Vec<LayerId>, String)>,
+        /// `source=`: the folder of the cache to mount (`/sub`), empty for
+        /// the whole cache. The step fails when it is missing. Only a runner
+        /// whose options list `cache-source` gets a non-empty one.
+        path: String,
         /// Empty the folder before this step (then seed it as if new):
         /// `--no-cache` empties the caches a build uses, as BuildKit's
         /// `PruneCacheMounts` does once before the build. The driver sets it
