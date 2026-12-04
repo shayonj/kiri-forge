@@ -1219,7 +1219,7 @@ fn a_mount_from_a_stage_is_keyed_by_the_content_it_selects() {
         b.script("make 2", &[("out/x", b"x"), ("other", b"2")]);
         b.script("make 3", &[("out/x", b"y"), ("other", b"2")]);
         b.script("use", &[]);
-        let opts = Options { mount_kinds: ["bind", "cache"].map(String::from).into(), ..b.opts() };
+        let opts = Options { mount_kinds: ["bind", "cache", "cache-source"].map(String::from).into(), ..b.opts() };
         let calls = |v: u32| {
             let df = format!("FROM base:1 AS a\nRUN make {v}\nFROM base:1\nRUN --mount={mount},from=a,source=/out,target=/in use\n");
             let r = b.build_with(&df, &opts).0;
@@ -1272,7 +1272,7 @@ fn a_mount_source_missing_from_a_context_tree_is_said_on_the_runs_vertex() {
 fn a_cache_mount_without_from_is_keyed_without_its_source_in_a_stage() {
     let b = Bench::new(&[base("docker.io/library/base:1")]);
     b.script("use", &[]);
-    let opts = Options { mount_kinds: ["cache"].map(String::from).into(), ..b.opts() };
+    let opts = Options { mount_kinds: ["cache", "cache-source"].map(String::from).into(), ..b.opts() };
     let r = b.build_with("FROM base:1\nRUN --mount=type=cache,source=/x,target=/c use\n", &opts).0;
     assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
     assert_eq!(b.runner.calls(), 1);
