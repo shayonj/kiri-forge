@@ -152,9 +152,10 @@ fn op_reason(op: &Op, opts: &Options) -> Option<String> {
                 // subfolder of the cache (and with `from=` seeds the whole
                 // stage before selecting that subfolder). Neither the sandbox
                 // nor the worker protocol selects a cache subfolder yet, so
-                // fall back before any step runs rather than silently mounting
-                // the whole cache (#38).
-                if matches!(m.kind, plan::MountKind::Cache { .. }) && !prepared_cache && !m.selector.is_empty() && m.selector != "/" {
+                // unless the runner lists `cache-source`, fall back before
+                // any step runs rather than silently mounting the whole
+                // cache (#38).
+                if matches!(m.kind, plan::MountKind::Cache { .. }) && !prepared_cache && !m.selector.is_empty() && m.selector != "/" && !opts.mount_kinds.contains("cache-source") {
                     return Some("RUN --mount=type=cache,source=".into());
                 }
             }

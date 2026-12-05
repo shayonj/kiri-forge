@@ -63,8 +63,8 @@ pub struct Options {
     /// folder, made for the build alone and removed after it.
     pub work: PathBuf,
     /// The RUN mounts the step runner takes (`tmpfs`, `cache`, `bind` for
-    /// a stage or image, `bind-context`); a RUN with any other mount goes
-    /// to BuildKit.
+    /// a stage or image, `bind-context`, `cache-source` for a folder of a
+    /// cache); a RUN with any other mount goes to BuildKit.
     pub mount_kinds: std::collections::BTreeSet<String>,
     /// Entitlements granted to this build (`--allow`, checked by the engine
     /// against what it allows): `security.insecure` lets a
@@ -2029,13 +2029,17 @@ impl<'a> Driver<'a, '_> {
                         other => (other, None),
                     };
                     let (uid, gid, mode) = perms.unwrap_or((0, 0, 0o755));
-                    if perms.is_none() && !m.selector.is_empty() && m.selector != "/" {
+                    // `source=` is the folder of the cache the step sees, and
+                    // `from=` then seeds the cache with the whole stage
+                    // (`getRefCacheDir`).
+                    let path = if perms.is_none() && m.selector != "/" { m.selector.clone() } else { String::new() };
+                    if !path.is_empty() && !self.opts.mount_kinds.contains("cache-source") {
                         return Err(Stop::Unsupported("RUN --mount=type=cache,source=".into()));
                     }
                     // Seeding from an empty tree is no seed.
                     let seed = match base {
                         plan::Source::Scratch => None,
-                        s => Some((layers_of(self, s).ok_or_else(unsupported)?, if m.selector.is_empty() { "/".into() } else { m.selector.clone() })).filter(|(l, _)| !l.is_empty()),
+                        s => Some((layers_of(self, s).ok_or_else(unsupported)?, if m.selector.is_empty() || !path.is_empty() { "/".into() } else { m.selector.clone() })).filter(|(l, _)| !l.is_empty()),
                     };
                     // BuildKit keys a cache by its id and the ref it starts
                     // from (getRefCacheDir: `id:ref`): with uid=, gid=, mode=
@@ -2051,7 +2055,7 @@ impl<'a> Driver<'a, '_> {
                         plan::Sharing::Private => ports::Sharing::Private,
                         plan::Sharing::Locked => ports::Sharing::Locked,
                     };
-                    ports::MountKind::CacheFolder { id, sharing, uid, gid, mode, seed, prune_first }
+                    ports::MountKind::CacheFolder { id, sharing, uid, gid, mode, seed, path, prune_first }
                 }
                 plan::MountKind::Bind => match &m.from {
                     // A bind in place would show what .dockerignore hides:

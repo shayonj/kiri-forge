@@ -1592,6 +1592,8 @@ fn engine_options_take_every_planned_mount_kind() {
     for k in ["tmpfs", "cache", "bind", "bind-context", "secret", "ssh"] {
         assert!(o.mount_kinds.contains(k), "{k}");
     }
+    // No runner in the crate mounts a folder of a cache yet.
+    assert!(!o.mount_kinds.contains("cache-source"));
     assert_eq!(o.dockerfile_name, "Dockerfile");
 }
 
@@ -2108,6 +2110,31 @@ fn a_cache_mount_with_owner_and_mode_builds_natively() {
     assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
     let req = b.runner.requests().pop().unwrap();
     assert!(matches!(&req.mounts[0].kind, kiri_forge::ports::MountKind::CacheFolder { uid: 1001, gid: 1002, mode: 0o751, seed: None, .. }), "{:?}", req.mounts);
+}
+
+/// A runner that takes `cache-source` gets the folder, and with `from=` the
+/// whole stage to seed the cache with, as BuildKit does. With `uid=` the
+/// folder wins over the owner, as in BuildKit's `dispatchRunMounts`.
+#[test]
+fn a_cache_mounts_source_folder_reaches_a_runner_that_takes_it() {
+    use kiri_forge::ports::MountKind;
+    let b = Bench::new(&[base("docker.io/library/base:1")]);
+    b.script("make", &[("out/x", b"x")]);
+    b.script("true", &[]);
+    b.script("echo uid", &[]);
+    let opts = Options { mount_kinds: ["cache", "cache-source"].map(String::from).into(), ..b.opts() };
+    let r = b.build_with("FROM base:1 AS s\nRUN make\nFROM base:1\nRUN --mount=type=cache,from=s,source=/out,target=/c true\n", &opts).0;
+    assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+    let req = b.runner.requests().pop().unwrap();
+    assert!(matches!(&req.mounts[0].kind, MountKind::CacheFolder { path, seed: Some((_, from)), .. } if path == "/out" && from == "/"), "{:?}", req.mounts);
+    for df in ["FROM base:1\nRUN --mount=type=cache,id=c,source=/sub,target=/c true\n", "FROM base:1\nRUN --mount=type=cache,id=c,source=/sub,target=/c,uid=1000 echo uid\n"] {
+        let calls = b.runner.calls();
+        let r = b.build_with(df, &opts).0;
+        assert!(matches!(r, Ok(Outcome::Built(_))), "{r:?}");
+        assert_eq!(b.runner.calls(), calls + 1, "{df}");
+        let req = b.runner.requests().pop().unwrap();
+        assert!(matches!(&req.mounts[0].kind, MountKind::CacheFolder { path, seed: None, uid: 0, .. } if path == "/sub"), "{df}: {:?}", req.mounts);
+    }
 }
 
 /// A store that gives each step's layer the folder times it is told to,
