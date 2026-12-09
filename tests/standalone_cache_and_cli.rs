@@ -1760,3 +1760,74 @@ COPY --from=build /file.txt /x
     );
     assert_eq!(store.ephemeral.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn built_unexported_stages_reports_names_and_chains_across_cache_hits() {
+    use crate::support::runner::{FakeRunner, Script};
+
+    let dir = TempDir::new("unexported-stages");
+    let paths = ensure_state_paths(Some(&dir.path().join("state"))).unwrap();
+    let store = LocalStore::open(&paths.store).unwrap();
+    let cache = StepCache::open(&paths.steps).unwrap();
+    let oci_dir = dir.path().join("base-oci");
+    create_local_base_oci(&oci_dir, "localbase:1");
+    let ctx = dir.path().join("ctx");
+    std::fs::create_dir_all(&ctx).unwrap();
+    std::fs::write(ctx.join("a.txt"), b"from-copy\n").unwrap();
+
+    let runner = FakeRunner::new(&dir.path().join("run"));
+    runner.script(
+        &["/bin/sh", "-c", "echo built > /built.txt"],
+        Script {
+            files: vec![("built.txt".into(), b"built\n".to_vec())],
+            ..Default::default()
+        },
+    );
+    let images = StandaloneImageSource::new(Some(oci_dir), None);
+    let mut opts = build::Options::for_engine(host_port_platform());
+    opts.work = dir.path().join("work");
+
+    let dockerfile = b"\
+FROM localbase:1
+COPY a.txt /unnamed.txt
+
+FROM localbase:1 AS builder
+RUN echo built > /built.txt
+COPY a.txt /after-run.txt
+
+FROM localbase:1 AS unused
+COPY a.txt /never-used.txt
+
+FROM localbase:1 AS base-parent
+COPY a.txt /parent.txt
+
+FROM base-parent
+COPY --from=0 /unnamed.txt /from-0.txt
+COPY --from=builder /after-run.txt /from-builder.txt
+COPY --from=localbase:1 /data/seed.txt /from-ext.txt
+";
+
+    let ports = Ports {
+        runner: &runner,
+        store: &store,
+        images: &images,
+        cache: &cache,
+    };
+    let Outcome::Built(first) =
+        build::build(dockerfile, &ctx, &opts, ports, &mut |_| {}).unwrap()
+    else {
+        panic!("expected Built on first run");
+    };
+    assert_eq!(first.unexported_stages.len(), 2);
+    assert_eq!(first.unexported_stages[0].name, "stage-0");
+    assert_eq!(first.unexported_stages[0].layer_diff_ids.len(), 2);
+    assert_eq!(first.unexported_stages[1].name, "builder");
+    assert_eq!(first.unexported_stages[1].layer_diff_ids.len(), 3);
+
+    let Outcome::Built(cached) =
+        build::build(dockerfile, &ctx, &opts, ports, &mut |_| {}).unwrap()
+    else {
+        panic!("expected Built on cached run");
+    };
+    assert_eq!(cached.unexported_stages, first.unexported_stages);
+}

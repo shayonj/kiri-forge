@@ -279,6 +279,15 @@ pub enum Outcome {
     Unsupported(String),
 }
 
+/// One built stage that is not part of the exported image's `FROM` chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltStage {
+    /// The stage's `AS` name, or `stage-N` when unnamed.
+    pub name: String,
+    /// Uncompressed layer diff_ids of the stage, bottom first.
+    pub layer_diff_ids: Vec<Digest>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Built {
     /// The image id: the config's digest.
@@ -290,6 +299,8 @@ pub struct Built {
     pub layer_diff_ids: Vec<Digest>,
     /// All unique layer diff_ids across every built stage.
     pub all_layer_diff_ids: Vec<Digest>,
+    /// Built Dockerfile stages outside the exported image's `FROM` chain, in Dockerfile order.
+    pub unexported_stages: Vec<BuiltStage>,
 }
 
 /// One step with a progress line: taken from the cache or run, and how long.
@@ -498,20 +509,29 @@ fn build_in(dockerfile: &[u8], context: &Path, opts: &Options, ports: Ports<'_>,
     };
     let (id, layer_diff_ids) = d.export(&plan, &built)?;
     let mut all_layer_diff_ids = layer_diff_ids.clone();
-    for st in d.stages.values() {
+    let mut unexported_stages = Vec::new();
+    for (idx, stage) in plan.stages.iter().enumerate() {
+        let Some(st) = d.stages.get(&idx) else {
+            continue;
+        };
+        let mut stage_diff_ids = Vec::with_capacity(st.layers.len());
         for l in &st.layers {
             if d.ports.store.is_ephemeral_layer(l) {
                 continue;
             }
-            if let Ok(diff_id) = d.ports.store.diff_id(l)
-                && !all_layer_diff_ids.contains(&diff_id)
-            {
-                all_layer_diff_ids.push(diff_id);
+            if let Ok(diff_id) = d.ports.store.diff_id(l) {
+                if !all_layer_diff_ids.contains(&diff_id) {
+                    all_layer_diff_ids.push(diff_id.clone());
+                }
+                stage_diff_ids.push(diff_id);
             }
+        }
+        if stage.index.is_some() && !d.exported_stages.contains(&idx) {
+            unexported_stages.push(BuiltStage { name: stage.name.clone(), layer_diff_ids: stage_diff_ids });
         }
     }
     let cache_traces = d.traces.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    Ok(Outcome::Built(Built { id, steps: d.reports, cache_traces, layer_diff_ids, all_layer_diff_ids }))
+    Ok(Outcome::Built(Built { id, steps: d.reports, cache_traces, layer_diff_ids, all_layer_diff_ids, unexported_stages }))
 }
 
 /// BuildKit's limit on a Dockerfile (dockerui readfile.go): a caller
